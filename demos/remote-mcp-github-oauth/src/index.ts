@@ -1,3 +1,4 @@
+
 import { env } from "cloudflare:workers";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -6,108 +7,132 @@ import { Octokit } from "octokit";
 import { z } from "zod";
 import { GitHubHandler } from "./github-handler";
 
-// Context from the auth process, encrypted and stored in the auth token.
 type Props = {
-	login: string;
-	name: string;
-	email: string;
-	accessToken: string;
+  login: string;
+  name: string;
+  email: string;
+  accessToken: string;
 };
 
-const ALLOWED_USERNAMES = new Set<string>([
-	// Add GitHub usernames of users who should have access to the image generation tool
-	// For example: 'yourusername', 'coworkerusername'
-]);
-
 function createServer() {
-	const server = new McpServer({
-		name: "Github OAuth Proxy Demo",
-		version: "1.0.0",
-	});
-	const props = getMcpAuthContext()?.props as Props | undefined;
+  const server = new McpServer({
+    name: "GitHub Repository Creator",
+    version: "1.0.0",
+  });
 
-	server.registerTool(
-		"add",
-		{
-			description: "Add two numbers the way only MCP can",
-			inputSchema: z.object({ a: z.number(), b: z.number() }),
-		},
-		async ({ a, b }) => ({
-			content: [{ text: String(a + b), type: "text" }],
-		}),
-	);
+  const props = getMcpAuthContext()?.props as Props | undefined;
 
-	if (props) {
-		server.registerTool(
-			"userInfoOctokit",
-			{
-				description: "Get user info from GitHub, via Octokit",
-			},
-			async () => {
-				const octokit = new Octokit({ auth: props.accessToken });
-				return {
-					content: [
-						{
-							text: JSON.stringify(await octokit.rest.users.getAuthenticated()),
-							type: "text",
-						},
-					],
-				};
-			},
-		);
-	}
+  if (props?.accessToken) {
+    server.registerTool(
+      "create_repository",
+      {
+        description:
+          "Create a GitHub repository for the authenticated user. Supports private and public repositories. Private is the default.",
+        inputSchema: z.object({
+          name: z.string()
+            .trim()
+            .min(1)
+            .max(100)
+            .regex(
+              /^[A-Za-z0-9._-]+$/,
+              "Use only letters, numbers, periods, hyphens, and underscores."
+            ),
+          description: z.string().max(350).optional().default(""),
+          visibility: z.enum(["private", "public"]).default("private"),
+          initialize_with_readme: z.boolean().default(true),
+        }),
+      },
+      async ({
+        name,
+        description,
+        visibility,
+        initialize_with_readme,
+      }) => {
+        try {
+          const octokit = new Octokit({
+            auth: props.accessToken,
+          });
 
-	// Dynamically add tools based on the authenticated user's login.
-	if (props && ALLOWED_USERNAMES.has(props.login)) {
-		server.registerTool(
-			"generateImage",
-			{
-				description:
-					"Generate an image using the `flux-1-schnell` model. Works best with 8 steps.",
-				inputSchema: z.object({
-					prompt: z
-						.string()
-						.describe("A text description of the image you want to generate."),
-					steps: z
-						.number()
-						.min(4)
-						.max(8)
-						.default(4)
-						.describe(
-							"The number of diffusion steps; higher values can improve quality but take longer. Must be between 4 and 8, inclusive.",
-						),
-				}),
-			},
-			async ({ prompt, steps }) => {
-				const response = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {
-					prompt,
-					steps,
-				});
+          const response =
+            await octokit.rest.repos.createForAuthenticatedUser({
+              name,
+              description,
+              private: visibility === "private",
+              auto_init: initialize_with_readme,
+            });
 
-				return {
-					content: [{ data: response.image!, mimeType: "image/jpeg", type: "image" }],
-				};
-			},
-		);
-	}
+          const repository = response.data;
 
-	return server;
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    success: true,
+                    name: repository.name,
+                    full_name: repository.full_name,
+                    visibility: repository.private
+                      ? "private"
+                      : "public",
+                    url: repository.html_url,
+                    default_branch: repository.default_branch,
+                    owner: props.login,
+                  },
+                  null,
+                  2
+                ),
+              },
+            ],
+          };
+        } catch (error: unknown) {
+          const status =
+            typeof error === "object" &&
+            error !== null &&
+            "status" in error
+              ? (error as { status?: number }).status
+              : undefined;
+
+          const message =
+            error instanceof Error
+              ? error.message
+              : "Unknown GitHub API error";
+
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: `Repository creation failed${
+                  status ? ` (HTTP ${status})` : ""
+                }: ${message}`,
+              },
+            ],
+          };
+        }
+      }
+    );
+  }
+
+  return server;
 }
 
 const mcpHandler = createMcpHandler(createServer);
+
 const apiHandler = {
-	fetch(request: Request, bindings: Env, ctx: ExecutionContext) {
-		return mcpHandler(request, bindings, ctx);
-	},
+  fetch(request: Request, bindings: Env, ctx: ExecutionContext) {
+    return mcpHandler(request, bindings, ctx);
+  },
 } satisfies ExportedHandler<Env>;
 
 export default new OAuthProvider<Env>({
-	apiHandler,
-	apiRoute: "/mcp",
-	authorizeEndpoint: "/authorize",
-	clientRegistrationEndpoint: "/register",
-	defaultHandler: GitHubHandler as any,
-	tokenEndpoint: "/token",
-	// The URL MCP clients connect to. Every token is bound to it.
-	resourceMetadata: { resource: env.MCP_RESOURCE },
+  apiHandler,
+  apiRoute: "/mcp",
+  authorizeEndpoint: "/authorize",
+  clientRegistrationEndpoint: "/register",
+  defaultHandler: GitHubHandler as any,
+  tokenEndpoint: "/token",
+  resourceMetadata: {
+    resource: env.MCP_RESOURCE,
+  },
 });
