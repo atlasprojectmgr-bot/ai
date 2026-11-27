@@ -160,3 +160,19 @@ For clients that do not support remote MCP servers or OAuth directly, `mcp-remot
 - Bridges local STDIO clients to the remote Streamable HTTP endpoint
 - Opens the browser-based OAuth flow
 - Forwards MCP requests and responses between the client and server
+
+## Deployment Configuration
+
+This project is deployed from the `demos/remote-mcp-github-oauth` directory in the `atlasprojectmgr-bot/ai` repository.
+
+The Cloudflare Workers build configuration uses:
+
+- Production branch: `main`
+- Root directory: `demos/remote-mcp-github-oauth`
+- Build command: none
+- Deploy command: `npx wrangler deploy`
+
+The Worker configuration and runtime bindings are defined in `wrangler.jsonc`. OAuth credentials must be configured as encrypted Cloudflare Worker secrets; do not commit credentials or local `.dev.vars` files.
+
+A commit affecting this project directory can trigger the first build and subsequent production deployments through Cloudflare Workers Builds.
+
