@@ -128,6 +128,102 @@ function createServer() {
     }
   );
 
+
+  // Repository deletion is intentionally limited to the authenticated user's
+  // own account and requires an exact, user-visible confirmation phrase.
+  server.registerTool(
+    "delete_repository",
+    {
+      description:
+        "Permanently delete a repository owned by the authenticated GitHub user. This is destructive and irreversible. Before calling this tool, obtain the user's explicit confirmation of the exact phrase DELETE <owner>/<repository>. Only the authenticated user's own repositories can be deleted.",
+      inputSchema: z.object({
+        name: z.string()
+          .trim()
+          .min(1)
+          .max(100)
+          .regex(
+            /^[A-Za-z0-9._-]+$/,
+            "Use only letters, numbers, periods, hyphens, and underscores."
+          ),
+        confirmation: z.string().min(1),
+      }),
+    },
+    async ({ name, confirmation }) => {
+      if (!props?.accessToken || !props?.login) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: "GitHub authentication is required. Connect or reauthorize the Repository Creator app before deleting a repository.",
+            },
+          ],
+        };
+      }
+
+      const fullName = `${props.login}/${name}`;
+      const requiredConfirmation = `DELETE ${fullName}`;
+      if (confirmation !== requiredConfirmation) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Deletion was not performed. To confirm, the user must explicitly provide this exact phrase: ${requiredConfirmation}`,
+            },
+          ],
+        };
+      }
+
+      try {
+        const octokit = new Octokit({ auth: props.accessToken });
+        await octokit.rest.repos.delete({
+          owner: props.login,
+          repo: name,
+        });
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  success: true,
+                  deleted: true,
+                  full_name: fullName,
+                  message: "Repository deleted successfully.",
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      } catch (error: unknown) {
+        const status =
+          typeof error === "object" &&
+          error !== null &&
+          "status" in error
+            ? (error as { status?: number }).status
+            : undefined;
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Unknown GitHub API error";
+
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Repository deletion failed${status ? ` (HTTP ${status})` : ""}: ${message}`,
+            },
+          ],
+        };
+      }
+    }
+  );
+
   return server;
 }
 
